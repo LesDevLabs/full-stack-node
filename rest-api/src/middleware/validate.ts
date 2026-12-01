@@ -5,6 +5,7 @@ const validate =
   (source: 'body' | 'params' | 'query') =>
   (schema: ZodType): RequestHandler =>
   (req, res, next) => {
+      console.log(req[source])
     const result = schema.safeParse(req[source])
     if (!result.success) {
       res.status(400).json({

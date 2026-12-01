@@ -65,6 +65,12 @@ cp .env.example .env
 docker compose up --build
 ```
 
+## Перевірка логів 
+
+```bash
+docker compose logs -f api
+```
+
 Піднімає PostgreSQL та API, міграції застосовуються при старті контейнера. Порти на хості: `API_PORT` (3000) і `DB_PORT` (5432), перевизначаються в `.env`.
 
 ## Маршрути
