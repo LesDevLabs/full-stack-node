@@ -175,6 +175,6 @@ export function generateOpenApiDocument() {
       version: "1.0.0",
       description: "REST API for your project",
     },
-    servers: [{ url: "http://localhost:3000" }],
+    servers: [{ url: "/" }],
   });
 }
