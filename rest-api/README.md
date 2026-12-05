@@ -23,6 +23,11 @@ REST API для дошки оголошень з JWT-автентифікаці�
 | @asteasolutions/zod-to-openapi | Генерація OpenAPI документації  |
 | swagger-ui-express             | Swagger UI                      |
 | dotenv                         | Змінні середовища               |
+| helmet, cors                   | Безпечні заголовки, CORS        |
+| express-rate-limit             | Ліміт запитів до `/auth`        |
+| pino, pino-http                | Логування                       |
+| multer, cloudinary             | Завантаження фото               |
+| vitest, supertest              | Тести                           |
 
 ## Встановлення
 
@@ -43,6 +48,10 @@ cp .env.example .env
 ```env
 DATABASE_URL=postgresql://postgres:password@localhost:5432/announcements?schema=public
 JWT_SECRET=your-secret-key-at-least-256-bits-long
+ALLOWED_ORIGINS=http://localhost:5173,http://localhost:3000
+CLOUDINARY_CLOUD_NAME=your_cloud_name
+CLOUDINARY_API_KEY=your_api_key
+CLOUDINARY_API_SECRET=your_api_secret
 ```
 
 4. Застосуйте міграцію та згенеруйте Prisma Client:
@@ -85,6 +94,8 @@ docker compose logs -f api
 | POST  | `/auth/logout`   | Вихід                         | Так  |
 | GET   | `/auth/me`       | Профіль поточного користувача | Так  |
 
+Ліміт: 10 запитів з однієї IP за 15 хвилин, далі `429`.
+
 ### Оголошення
 
 | Метод  | Шлях                 | Опис                                      | Auth |
@@ -122,15 +133,21 @@ docker compose logs -f api
 | `description` | рядок, обов'язковий, мінімум 10 символів               |
 | `price`       | число, обов'язкове, > 0                                |
 | `category`    | рядок, обов'язковий: `sale`, `service`, `job`, `other` |
+| `image`       | файл, опціональний: jpg, png, webp, до 5MB             |
 
-PATCH використовує ті ж правила валідації, але всі поля опціональні (хоча б одне має бути присутнє).
+Запит — `multipart/form-data`. Фото завантажується на Cloudinary, в `imageUrl` зберігається URL.
+
+PATCH використовує ті ж правила валідації, але всі поля опціональні (хоча б одне поле або `image` має бути присутнє).
 
 ## Структура проекту
 
 ```
 boilerplate/
 ├── prisma/
-│   ├── schema.prisma
+│   ├── schema/
+│   │   ├── schema.prisma
+│   │   ├── user.prisma
+│   │   └── announcement.prisma
 │   ├── client.ts
 │   └── migrations/
 ├── src/
@@ -139,6 +156,7 @@ boilerplate/
 │   │   └── announcements.controller.ts
 │   ├── middleware/
 │   │   ├── authenticate.ts
+│   │   ├── upload.ts
 │   │   └── validate.ts
 │   ├── routes/
 │   │   ├── auth.routes.ts
@@ -146,8 +164,14 @@ boilerplate/
 │   ├── validators/
 │   │   ├── auth.validator.ts
 │   │   └── announcements.validator.ts
+│   ├── cloudinary.ts
+│   ├── logger.ts
 │   └── openapi.ts
+├── tests/
+│   └── auth.test.ts
+├── uploads/
 ├── app.ts
+├── vitest.config.ts
 ├── .env.example
 ├── .env
 ├── package.json
@@ -175,6 +199,7 @@ boilerplate/
 | `npm start`               | Запуск у виробничому режимі          |
 | `npm run prisma:migrate`  | Створення та застосування міграцій   |
 | `npm run prisma:generate` | Генерація Prisma Client              |
+| `npm test`                | Тести Vitest (потрібна запущена БД)  |
 
 ## Документація API
 
@@ -186,7 +211,7 @@ Swagger UI доступний за адресою: http://localhost:3000/api-doc
 
 - `User` — `username` (унікальний), хешований `password`, `email` (унікальний), `name`, `createdAt`
 - `RefreshToken` — `token` (унікальний), зв'язок з `User`
-- `Announcement` — `title`, `description`, `price`, `category`, зв'язок з `User`, `createdAt`, `updatedAt`
+- `Announcement` — `title`, `description`, `price`, `category`, `imageUrl` (опціональний), зв'язок з `User`, `createdAt`, `updatedAt`
 
 ## Ліцензія
 

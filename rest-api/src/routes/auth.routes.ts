@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import { rateLimit } from 'express-rate-limit'
 
 import {
   login,
@@ -16,6 +17,16 @@ import {
 } from '../validators/auth.validator.ts'
 
 const router = Router()
+
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  message: { error: 'Too many requests, please try again later' },
+  standardHeaders: 'draft-8',
+  legacyHeaders: false,
+})
+
+router.use(authLimiter)
 
 router.post('/register', validateBody(registerSchema), register)
 router.post('/login', validateBody(loginSchema), login)

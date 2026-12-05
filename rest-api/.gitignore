@@ -1,6 +1,9 @@
 node_modules
 # Keep environment variables out of version control
 .env
+# keep it only for HW - don`t need to have this folder in github.
+uploads/*
+!uploads/.gitkeep 
 
 /generated/prisma
 *.db
