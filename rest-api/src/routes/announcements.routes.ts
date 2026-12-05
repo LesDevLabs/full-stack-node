@@ -19,16 +19,18 @@ import {
   listQuerySchema,
   updateAnnouncementSchema,
 } from '../validators/announcements.validator.ts'
+import { upload } from '../middleware/upload.ts'
 
 const router = Router()
 
 router.get('/', validateQuery(listQuerySchema), list)
 router.get('/:id', validateParams(idParamsSchema), getById)
-router.post('/', authenticate, validateBody(createAnnouncementSchema), create)
+router.post('/', authenticate, upload.single('image'), validateBody(createAnnouncementSchema), create)
 router.patch(
   '/:id',
   authenticate,
   validateParams(idParamsSchema),
+  upload.single('image'),
   validateBody(updateAnnouncementSchema),
   update,
 )

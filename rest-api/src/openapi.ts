@@ -30,6 +30,16 @@ registry.registerComponent("securitySchemes", "bearerAuth", {
 const json = (schema: ZodType) => ({
   content: { "application/json": { schema } },
 });
+const jsonOrMultipart = (schema: z.ZodObject) => ({
+  content: {
+    "application/json": { schema },
+    "multipart/form-data": {
+      schema: schema.extend({
+        image: z.string().openapi({ type: "string", format: "binary" }).optional(),
+      }),
+    },
+  },
+});
 const security = [{ bearerAuth: [] }];
 
 const userSchema = z.object({
@@ -46,6 +56,7 @@ const announcementSchema = createAnnouncementSchema.extend({
   id: z.number(),
   createdAt: z.string(),
   updatedAt: z.string(),
+  imageUrl: z.string().nullable(),
   user: userSchema,
 });
 
@@ -137,7 +148,7 @@ registry.registerPath({
   path: "/announcements",
   tags: ["Announcements"],
   security,
-  request: { body: json(createAnnouncementSchema) },
+  request: { body: jsonOrMultipart(createAnnouncementSchema) },
   responses: {
     201: { description: "Created", ...json(announcementSchema) },
   },
@@ -148,7 +159,7 @@ registry.registerPath({
   path: "/announcements/{id}",
   tags: ["Announcements"],
   security,
-  request: { params: idParamsSchema, body: json(updateAnnouncementSchema) },
+  request: { params: idParamsSchema, body: jsonOrMultipart(updateAnnouncementSchema) },
   responses: {
     200: { description: "OK", ...json(announcementSchema) },
   },
