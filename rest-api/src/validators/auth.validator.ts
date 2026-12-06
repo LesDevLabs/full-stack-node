@@ -5,6 +5,7 @@ export const registerSchema = z.object({
   email: z.email(),
   password: z.string().min(6),
   name: z.string().min(2),
+  bio: z.string().max(200).optional()
 })
 export type RegisterInput = z.infer<typeof registerSchema>
 
@@ -14,7 +15,5 @@ export const loginSchema = z.object({
 })
 export type LoginInput = z.infer<typeof loginSchema>
 
-export const refreshSchema = z.object({
-  refreshToken: z.string(),
-})
+export const refreshSchema = z.object({ refreshToken: z.string().optional() }).default({})
 export type RefreshInput = z.infer<typeof refreshSchema>
