@@ -47,6 +47,7 @@ const userSchema = z.object({
   username: z.string(),
   email: z.string(),
   name: z.string(),
+  bio: z.string().nullable(),
 });
 const tokensSchema = z.object({
   accessToken: z.string(),

@@ -22,6 +22,7 @@ app.use(pinoHttp({ logger }));
 
 app.use(helmet())
 app.use(cors({
+  credentials: true,
   origin: (origin, cb) => {
     if(!origin || allowedOrigins.includes(origin)) {
       return cb(null, true)
