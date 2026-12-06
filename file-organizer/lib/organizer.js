@@ -35,43 +35,75 @@ async function uniquePath(dir, fileName) {
   }
 }
 
-export class Organizer extends EventEmitter {
-  async organize(source, target) {
-    const files = await listFiles(source);
-    this.emit('organize-start', { source, target });
+// pipeline при збої чи abort робить destroy() усім стрімам; .pipe() лишив би write відкритим.
+async function copyLarge(from, to, signal) {
+  try {
+    // Кожен pipeline додає слухача 'abort' на signal; 11+ паралельних -> MaxListenersExceededWarning.
+    await pipeline(createReadStream(from), createWriteStream(to), { signal });
+  } catch (error) {
+    // Прибираємо обрізану копію; force - файл міг ще не створитися.
+    await fs.rm(to, { force: true });
+    throw error;
+  }
+}
 
-    for (const category of Object.keys(categories)) {
-      await fs.mkdir(path.join(target, category), { recursive: true });
-      this.emit('folder-created', { category });
+export class Organizer extends EventEmitter {
+  async organize(source, target, { signal } = {}) {
+    let files;
+    try {
+      files = await listFiles(source);
+      for (const category of Object.keys(categories)) {
+        await fs.mkdir(path.join(target, category), { recursive: true });
+      }
+    } catch (error) {
+      this.emit('error', error);
+      return;
     }
+
+    this.emit('organize-start', { source, target });
+    for (const category of Object.keys(categories)) this.emit('folder-created', { category });
 
     const summary = Object.fromEntries(Object.keys(categories).map((c) => [c, 0]));
     let copied = 0;
     let totalSize = 0;
 
     for (const [i, file] of files.entries()) {
+      // Поточний файл або докопіюється, або буде видалений.
+      if (signal?.aborted) break;
+
       const category = getCategory(file);
       this.emit('copy-start', { file, category });
 
+      let size;
+      let targetPath;
       try {
-        const { size } = await fs.stat(file);
-        const targetPath = await uniquePath(path.join(target, category), path.basename(file));
+        ({ size } = await fs.stat(file));
+        targetPath = await uniquePath(path.join(target, category), path.basename(file));
 
         if (size >= LARGE_FILE) {
-          await pipeline(createReadStream(file), createWriteStream(targetPath));
+          await copyLarge(file, targetPath, signal);
         } else {
           await fs.copyFile(file, targetPath);
         }
-
-        summary[category]++;
-        copied++;
-        totalSize += size;
-        this.emit('copy-complete', { file, targetPath, current: i + 1, total: files.length });
       } catch (error) {
+        if (error.name === 'AbortError') break;
         this.emit('copy-error', { file, error });
+        continue;
       }
+
+      summary[category]++;
+      copied++;
+      totalSize += size;
+      this.emit('copy-complete', { file, targetPath, current: i + 1, total: files.length });
     }
 
-    this.emit('organize-complete', { target, summary, copied, totalSize });
+    this.emit('organize-complete', {
+      target,
+      summary,
+      copied,
+      totalSize,
+      total: files.length,
+      aborted: signal?.aborted ?? false,
+    });
   }
 }

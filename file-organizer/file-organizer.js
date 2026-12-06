@@ -1,3 +1,5 @@
+import { errorMonitor, on, once } from 'node:events';
+import os from 'node:os';
 import path from 'node:path';
 import { Scanner } from './lib/scanner.js';
 import { DuplicateFinder } from './lib/duplicates.js';
@@ -38,6 +40,36 @@ function fail(message) {
   process.exit(1);
 }
 
+// SIGINT - Ctrl+C, SIGTERM - kill/docker stop. Без слухача процес завершується одразу з кодом 128+N (130/143);
+// зі слухачем - живе далі, поки не завершимо самі. На Windows SIGTERM обробник не викликає.
+function onInterrupt() {
+  const controller = new AbortController();
+
+  const handler = (signal) => {
+    if (controller.signal.aborted) process.exit(128 + os.constants.signals[signal]);
+    console.error(`\n\n⏹  ${signal}: finishing current file, press Ctrl+C again to force quit`);
+    controller.abort();
+  };
+
+  process.on('SIGINT', handler);
+  process.on('SIGTERM', handler);
+
+  return {
+    signal: controller.signal,
+    // Після критичної ділянки Ctrl+C знову вбиває процес одразу. off потребує те саме посилання на handler.
+    dispose() {
+      process.off('SIGINT', handler);
+      process.off('SIGTERM', handler);
+    },
+  };
+}
+
+// exitCode, а не exit(): процес дочекається, поки stdout допишеться.
+function reportInterrupted(done, total) {
+  console.log(`\n⏹  Interrupted after ${done} of ${total} files`);
+  process.exitCode = 130;
+}
+
 const [command, dirArg, ...flags] = process.argv.slice(2);
 
 function flag(name) {
@@ -47,48 +79,65 @@ function flag(name) {
 
 async function scan(dir) {
   const scanner = new Scanner();
+  const showProgress = progress('Processing...', ' files');
+  let stats;
 
   scanner.on('scan-start', ({ dir }) => console.log(`📂 Scanning: ${dir}`));
-  scanner.on('file-found', progress('Processing...', ' files'));
   scanner.on('file-error', warn);
-  scanner.on('scan-complete', (s) => {
-    console.log(`\n\n📊 Scan Results:\n${LINE}`);
-    console.log(`Total files: ${s.count}\nTotal size: ${formatSize(s.size)}\n\nBy File Type:`);
-    for (const [ext, { count, size }] of [...s.byType].sort((a, b) => b[1].size - a[1].size)) {
-      console.log(`  ${ext.padEnd(8)}${String(count).padStart(4)} files ${formatSize(size).padStart(10)}`);
-    }
-    console.log(`\nFile Age:\n  Last 7 days:    ${s.last7} files\n  Last 30 days:   ${s.last30} files`);
-    console.log(`  Older than 90:  ${s.older90} files\n\nLargest files:`);
-    s.largest.forEach(({ file, size }, i) => {
-      console.log(`  ${i + 1}. ${path.basename(file).padEnd(20)} ${formatSize(size)}`);
-    });
-    if (s.oldest) {
-      console.log(`\nOldest file: ${path.basename(s.oldest.file)} (modified ${Math.floor(s.oldest.days)} days ago)`);
-    }
+  scanner.once('scan-complete', (s) => {
+    stats = s;
   });
 
-  await scanner.scan(dir);
+  // Подія як async iterator: emit-и буферизуються, close завершує цикл, 'error' вилітає throw-ом.
+  // Створюємо до scan(), інакше перші події пропадуть.
+  const found = on(scanner, 'file-found', { close: ['scan-complete'] });
+  scanner.scan(dir);
+
+  for await (const [event] of found) showProgress(event);
+
+  // Синхронний слухач 'scan-complete' спрацює раніше, ніж for await розбере буфер, тому звіт - після циклу.
+  console.log(`\n\n📊 Scan Results:\n${LINE}`);
+  console.log(`Total files: ${stats.count}\nTotal size: ${formatSize(stats.size)}\n\nBy File Type:`);
+  for (const [ext, { count, size }] of [...stats.byType].sort((a, b) => b[1].size - a[1].size)) {
+    console.log(`  ${ext.padEnd(8)}${String(count).padStart(4)} files ${formatSize(size).padStart(10)}`);
+  }
+  console.log(`\nFile Age:\n  Last 7 days:    ${stats.last7} files\n  Last 30 days:   ${stats.last30} files`);
+  console.log(`  Older than 90:  ${stats.older90} files\n\nLargest files:`);
+  stats.largest.forEach(({ file, size }, i) => {
+    console.log(`  ${i + 1}. ${path.basename(file).padEnd(20)} ${formatSize(size)}`);
+  });
+  if (stats.oldest) {
+    console.log(`\nOldest file: ${path.basename(stats.oldest.file)} (modified ${Math.floor(stats.oldest.days)} days ago)`);
+  }
 }
 
 async function duplicates(dir) {
   const finder = new DuplicateFinder();
+  let unreadable = 0;
 
   finder.on('search-start', ({ dir }) => console.log(`🔍 Searching for duplicates in: ${dir}`));
   finder.on('file-processed', progress('Calculating hashes...', ' files'));
   finder.on('file-error', warn);
-  finder.on('duplicates-found', ({ groups, totalWasted }) => {
-    console.log(`\n\nFound ${groups.length} duplicate groups (${formatSize(totalWasted)} wasted):\n`);
-    groups.forEach(({ hash, size, paths }, i) => {
-      const wasted = size * (paths.length - 1);
-      console.log(`${LINE}\nGroup ${i + 1} (${paths.length} copies, ${formatSize(size)} each):`);
-      console.log(`  SHA-256: ${hash.slice(0, 12)}...\n`);
-      paths.forEach((p) => console.log(`  📄 ${path.relative(path.dirname(dir), p)}`));
-      console.log(`\n  Wasted space: ${formatSize(wasted)}\n`);
-    });
-    console.log(`${LINE}\n💾 Total wasted space: ${formatSize(totalWasted)}`);
-  });
+  finder.on('file-error', () => unreadable++);
 
-  await finder.find(dir);
+  // errorMonitor бачить 'error' першим, але не обробляє його: без інших слухачів процес однаково впаде.
+  if (process.env.DEBUG) finder.on(errorMonitor, (error) => console.error(error.stack));
+
+  // Promise з аргументами emit; на 'error' - reject, тому finder.on('error') не потрібен.
+  const done = once(finder, 'duplicates-found');
+  finder.find(dir);
+  const [{ groups, totalWasted }] = await done;
+
+  console.log(`\n\nFound ${groups.length} duplicate groups (${formatSize(totalWasted)} wasted):\n`);
+  groups.forEach(({ hash, size, paths }, i) => {
+    const wasted = size * (paths.length - 1);
+    console.log(`${LINE}\nGroup ${i + 1} (${paths.length} copies, ${formatSize(size)} each):`);
+    console.log(`  SHA-256: ${hash.slice(0, 12)}...\n`);
+    paths.forEach((p) => console.log(`  📄 ${path.relative(path.dirname(dir), p)}`));
+    console.log(`\n  Wasted space: ${formatSize(wasted)}\n`);
+  });
+  console.log(`${LINE}\n💾 Total wasted space: ${formatSize(totalWasted)}`);
+  if (unreadable) console.log(`⚠️  ${unreadable} files could not be read and were not compared`);
 }
 
 async function organize(dir) {
@@ -97,6 +146,7 @@ async function organize(dir) {
 
   const organizer = new Organizer();
 
+  // Слухачі викликаються в порядку реєстрації; prependListener ставить на початок.
   organizer.on('organize-start', ({ source, target }) => {
     console.log(`📦 Organizing: ${source}\nTarget: ${target}\n\nCreating folders...`);
   });
@@ -104,15 +154,26 @@ async function organize(dir) {
   organizer.once('copy-start', () => console.log());
   organizer.on('copy-complete', progress('Copying files...'));
   organizer.on('copy-error', warn);
-  organizer.on('organize-complete', ({ target, summary, copied, totalSize }) => {
-    console.log('\n\n✅ Organization complete!\n\nSummary:');
-    for (const [category, count] of Object.entries(summary)) {
-      console.log(`  ${`${category}:`.padEnd(11)}${String(count).padStart(4)} files → ${path.basename(target)}/${category}/`);
-    }
-    console.log(`\nTotal copied: ${copied} files (${formatSize(totalSize)})`);
-  });
 
-  await organizer.organize(dir, path.resolve(output));
+  const done = once(organizer, 'organize-complete');
+  const interrupt = onInterrupt();
+  // signal - в Organizer, не в once: інакше CLI вийде, не дочекавшись видалення обрізаної копії.
+  organizer.organize(dir, path.resolve(output), { signal: interrupt.signal });
+
+  let result;
+  try {
+    [result] = await done;
+  } finally {
+    interrupt.dispose();
+  }
+
+  const { target, summary, copied, totalSize, total, aborted } = result;
+  if (aborted) reportInterrupted(copied, total);
+  console.log(aborted ? '\nSummary:' : '\n\n✅ Organization complete!\n\nSummary:');
+  for (const [category, count] of Object.entries(summary)) {
+    console.log(`  ${`${category}:`.padEnd(11)}${String(count).padStart(4)} files → ${path.basename(target)}/${category}/`);
+  }
+  console.log(`\nTotal copied: ${copied} files (${formatSize(totalSize)})`);
 }
 
 async function cleanup(dir) {
@@ -123,8 +184,10 @@ async function cleanup(dir) {
   const cleaner = new Cleanup();
   cleaner.on('file-error', warn);
   cleaner.on('file-deleted', progress('Deleting...'));
-  cleaner.on('cleanup-complete', ({ deleted, freed }) => {
-    console.log(`\n\n✅ Cleanup complete!\nDeleted: ${deleted} files (${formatSize(freed)} freed)`);
+  cleaner.on('cleanup-complete', ({ deleted, freed, total, aborted }) => {
+    if (aborted) reportInterrupted(deleted, total);
+    else console.log('\n\n✅ Cleanup complete!');
+    console.log(`Deleted: ${deleted} files (${formatSize(freed)} freed)`);
   });
 
   console.log(`🧹 Cleanup: ${dir}\nLooking for files older than ${days} days...\n`);
@@ -144,7 +207,14 @@ async function cleanup(dir) {
     return;
   }
   console.log(`⚠️  DELETING ${files.length} files (${total}). This action cannot be undone!\n`);
-  await cleaner.remove(files);
+
+  // Ctrl+C перехоплюємо лише на час видалення.
+  const interrupt = onInterrupt();
+  try {
+    await cleaner.remove(files, { signal: interrupt.signal });
+  } finally {
+    interrupt.dispose();
+  }
 }
 
 const commands = { scan, duplicates, organize, cleanup };
@@ -152,6 +222,14 @@ const commands = { scan, duplicates, organize, cleanup };
 if (!commands[command] || !dirArg) {
   fail('Usage: node file-organizer.js <scan|duplicates|organize|cleanup> <directory> [--output <dir>] [--older-than <days>] [--confirm]');
 }
+
+const startedAt = performance.now();
+
+// 'exit' - лише синхронний код; не спрацьовує при вбивстві сигналом без слухача.
+// 'beforeExit' ще може запланувати роботу, але після process.exit() і сигналів не приходить.
+process.on('exit', (code) => {
+  console.log(`\n⏱  ${((performance.now() - startedAt) / 1000).toFixed(2)}s, exit code ${code}`);
+});
 
 try {
   await commands[command](path.resolve(dirArg));
